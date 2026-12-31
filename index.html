@@ -1,0 +1,297 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Clocktower Table</title>
+<style>
+:root{--bg:#dfe6ee;--fg:#1d2340;--card:#fff;--brass:#8a6314}
+body.dark{--bg:#15161c;--fg:#e9e9ee;--card:#23252f;--brass:#e0b354}
+body.night{--bg:#171a38;--fg:#e8e6f5;--card:#252950;--brass:#e0b354}
+body{margin:0 auto;max-width:30rem;padding:1rem;background:var(--bg);color:var(--fg);font:17px/1.45 system-ui,sans-serif}
+h1,h2{font-family:Georgia,serif;color:var(--brass);margin:.6rem 0}
+section{background:var(--card);border-radius:8px;padding:.8rem;margin:.8rem 0}
+button,input{font:inherit;padding:.7rem;border-radius:6px;border:2px solid var(--brass);background:var(--card);color:var(--fg)}
+button{cursor:pointer;margin:.2rem}
+button.on{background:var(--brass);color:var(--card)}
+button:disabled{opacity:.4}
+#table{position:relative;margin:.8rem 0}
+#table svg{position:absolute;inset:0;width:100%;height:100%}
+polygon{fill:none;stroke:var(--fg);stroke-opacity:.25;stroke-width:.6}
+.wood{position:absolute;inset:21%;border-radius:50%;background:radial-gradient(#a8713f,#6e4323);border:6px solid #4d2d17;box-shadow:0 6px 14px #0006}
+.rect .wood{inset:13% 30%;border-radius:10px}
+.tag{position:absolute;transform:translate(-50%,-50%);padding:.25rem .45rem;border:2px solid var(--brass);border-radius:6px;background:var(--card);white-space:nowrap;font-size:.8rem;text-align:center;user-select:none;cursor:pointer}
+.tag small{display:block;font-weight:700}
+.tag[onpointerdown]{touch-action:none;cursor:grab}
+.tag.mine{border-width:4px}
+.tag.on{background:var(--brass);color:var(--card)}
+.tag.turn{animation:pulse .8s ease-in-out infinite alternate}
+@keyframes pulse{from{box-shadow:0 0 4px 1px #f5b301}to{box-shadow:0 0 18px 9px #f5b301}}
+.overlay{position:fixed;inset:0;z-index:10;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:1rem;background:#101126f2;color:#fff;cursor:pointer;animation:in .45s ease-out;transition:transform .45s ease-in}
+.overlay.out{transform:translateY(-100%)}
+.overlay .icon{font-size:9rem;line-height:1.2}
+.overlay svg{width:11rem;height:11rem;color:#e0b354}
+@keyframes in{from{transform:translateY(100%)}}
+.tag.kill{background:#c62828;border-color:#c62828;color:#fff}
+.tag.spare{background:#2e7d32;border-color:#2e7d32;color:#fff}
+.tag.dead:not(.kill):not(.spare){opacity:.6}
+.glide{transition:left .5s,top .5s}
+.ri{display:inline-block;width:48px;height:48px;border-radius:8px;background:url(roles.png) no-repeat;vertical-align:middle}
+.qr{background:#fff;padding:16px}
+.sheet{z-index:11;padding:0;justify-content:flex-start;cursor:default}
+.sheet .scroll{overflow:auto;width:100%;flex:1;text-align:left}
+.sheet .scroll img{display:block;width:100%;max-width:none}
+</style>
+<body><div style="text-align:right"><button onclick="gear()" aria-label="Settings">⚙️</button><button onclick="cheatSheet()" aria-label="Role cheat sheet">📜</button></div>
+<div id="panel"></div>
+<div id="banner"></div><div id="app">Connecting…</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.4/peerjs.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+<script src="game.js"></script>
+<script>
+let id;
+try { id = localStorage.ctid; } catch (e) {}
+if (!id) { id = Math.random().toString(36).slice(2) + Date.now().toString(36); try { localStorage.ctid = id; } catch (e) {} }
+const as = new URLSearchParams(location.search).get('as');
+if (as) id += '-' + as; // a separate test player in this tab
+let dark = matchMedia('(prefers-color-scheme: dark)').matches;
+try { if (localStorage.ctdark) dark = localStorage.ctdark === '1'; } catch (e) {}
+document.body.classList.toggle('dark', dark);
+function theme() {
+  dark = !dark; document.body.classList.toggle('dark', dark);
+  try { localStorage.ctdark = dark ? '1' : '0'; } catch (e) {}
+}
+function addTest() { window.open('?room=' + room + '&as=' + Math.random().toString(36).slice(2, 8), '_blank'); }
+let S, last = '', picks = [], show = false, stage = '';
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => `&#${c.charCodeAt(0)};`);
+const btn = (label, js, cls = '', off) => `<button class="${cls}" onclick="${js}" ${off ? 'disabled' : ''}>${label}</button>`;
+
+let room = new URLSearchParams(location.search).get('room'), isHost = false, conn, peer, ids = {};
+const PRE = 'ct-table-x7q-';
+const pid = k => ids[k] || (ids[k] = 'p' + Math.random().toString(36).slice(2, 9));
+function update(v) { S = v; const t = JSON.stringify(v); if (t !== last) { last = t; render(); } }
+function serve(q) {
+  const who = pid(q.id);
+  if (q.a !== 'view') handle({ ...q, id:who });
+  try { localStorage.ctgame = JSON.stringify({ room, G, ids }); } catch (e) {}
+  return view(who);
+}
+function send(a, extra = {}) {
+  const q = { ...extra, a, id };
+  if (isHost) update(serve(q));
+  else if (conn && conn.open) conn.send(q);
+}
+function status(m) { last = ''; app.innerHTML = m; }
+function connect() {
+  conn = peer.connect(PRE + room);
+  conn.on('open', () => send('view'));
+  conn.on('data', update);
+}
+function startRoom(code, host, resume) {
+  try { if (host) sessionStorage.cthost = code; } catch (e) {}
+  room = code; isHost = host;
+  history.replaceState(null, '', '?room=' + room + (as ? '&as=' + as : ''));
+  banner.innerHTML = 'Room code: ' + esc(room) + (isHost ? ' ' + btn('+ Test player (new tab)', 'addTest()') : '');
+  status('Connecting…');
+  peer = host ? new Peer(PRE + room) : new Peer();
+  peer.on('open', () => {
+    if (host) send('view'); else connect();
+    setInterval(() => {
+      if (peer.disconnected) peer.reconnect();
+      if (!host && (!conn || !conn.open)) connect();
+      send('view');
+    }, 1500);
+  });
+  peer.on('connection', c => c.on('data', q => {
+    // the host must take the first seat
+    if (q.a === 'join' && !G.players.length) return;
+    c.send(serve(q));
+  }));
+  peer.on('error', e => {
+    if (host && e.type === 'unavailable-id') { // code taken, or our old session is still closing
+      peer.destroy(); return resume ? setTimeout(() => location.reload(), 3000) : create();
+    }
+    if (e.type !== 'peer-unavailable') status('Connection problem (' + esc(e.type) + '). Reload to retry.'); else status('Looking for room ' + esc(room) + '… check the code.'); });
+}
+function create() { startRoom(String(Math.floor(Math.random() * 90) + 10), true); }
+function enter() { const c = document.getElementById('code').value.trim().toUpperCase(); if (c) startRoom(c, false); }
+const need = () => S.me.role === 'Fortune Teller' ? 2 : 1;
+function tap(p) {
+  if (S.phase === 'day') picks = [p];
+  else if (S.phase === 'night' && !S.acted && !(p === S.me.id && ['Monk', 'Butler'].includes(S.me.role))) picks = picks.includes(p) ? picks.filter(x => x !== p) : [...picks, p].slice(-need());
+  render();
+}
+// Evenly spaced seats, clockwise; height is relative to width
+const tall = () => S.shape === 'rect' ? 1.35 : 1;
+function seat(a) {
+  const c = Math.cos(a), s = Math.sin(a);
+  if (S.shape !== 'rect') return [.5 + .39 * c, .5 + .41 * s];
+  const k = Math.min(.34 / Math.abs(c), .605 / Math.abs(s)); // edge of the rectangle
+  return [.5 + k * c, .5 + k * s / 1.35];
+}
+function table() {
+  const s = S, at = s.players.map(p => seat(p.a));
+  return `<div id="table" class="${s.shape}" style="aspect-ratio:1/${tall()}"><svg viewBox="0 0 100 ${100 * tall()}"><polygon points="${at.filter((_, i) => s.players[i].alive !== false).map(([x, y]) => `${x * 100},${y * 100 * tall()}`).join(' ')}"/></svg><div class="wood"></div>` +
+    s.players.map((p, i) => {
+      const v = s.votes?.[p.id];
+      const colour = v === undefined ? '' : v ? 'kill' : 'spare';
+      const cls = ['tag', p.id === s.me.id && 'mine', picks.includes(p.id) && 'on', s.turn === p.id && 'turn', p.alive === false && 'dead', colour].filter(Boolean).join(' ');
+      const drag = s.phase === 'lobby' && (s.host || p.id === s.me.id);
+      return `<div class="${cls}" data-id="${p.id}" style="left:${at[i][0] * 100}%;top:${at[i][1] * 100}%" ${drag ? `onpointerdown="grab(event,'${p.id}')"` : `onclick="tap('${p.id}')"`}>${esc(p.name)}${p.alive === false ? ' †' : ''}${s.phase === 'day' && (s.nom ? s.nom.to : s.block?.id) === p.id ? ' 🔪' : ''}${v === undefined ? '' : `<small>${v ? 'KILL' : 'NOT KILL'}</small>`}</div>`;
+    }).join('') + '</div>';
+}
+const pos = {};
+function glide() {
+  document.querySelectorAll('.tag').forEach(el => {
+    const id = el.dataset.id, to = [el.style.left, el.style.top], from = pos[id];
+    pos[id] = to;
+    if (!from || String(from) === String(to)) return;
+    [el.style.left, el.style.top] = from;
+    el.offsetWidth; // apply the start position before animating
+    el.classList.add('glide');
+    [el.style.left, el.style.top] = to;
+  });
+}
+const crossbow = '<svg viewBox="0 0 100 100" fill="none" stroke="currentColor" stroke-width="6" stroke-linecap="round"><path d="M50 22V92M16 48Q50 8 84 48"/><path d="M16 48L50 60L84 48" stroke-width="2"/><path d="M50 60V8M40 20L50 6L60 20"/></svg>';
+let seen = null, queue = [], showing = false;
+function announceNew(events) {
+  const newest = events.length ? events[events.length - 1].n : 0;
+  if (seen !== null) queue.push(...events.filter(e => e.n > seen));
+  seen = Math.max(seen || 0, newest);
+  nextOverlay();
+}
+function nextOverlay() {
+  if (showing || !queue.length) return;
+  showing = true;
+  const e = queue.shift(), el = document.createElement('div');
+  el.className = 'overlay';
+  el.innerHTML = `<div class="icon">${e.icon === 'crossbow' ? crossbow : e.icon}</div><h1>${esc(e.text)}</h1><p>Tap to close</p>`;
+  el.onclick = () => {
+    el.classList.add('out');
+    setTimeout(() => { el.remove(); showing = false; nextOverlay(); }, 450);
+  };
+  document.body.appendChild(el);
+}
+const ICONS = {'Washerwoman':[52,84],'Librarian':[52,135],'Investigator':[52,186],'Chef':[52,237],'Empath':[52,287],'Fortune Teller':[52,337],'Undertaker':[52,388],'Monk':[373,135],'Ravenkeeper':[373,186],'Virgin':[373,237],'Slayer':[373,287],'Soldier':[373,337],'Mayor':[373,388],'Butler':[52,466],'Drunk':[52,517],'Recluse':[373,466],'Saint':[373,517],'Poisoner':[52,594],'Spy':[52,645],'Baron':[373,594],'Scarlet Woman':[373,645],'Imp':[52,726]};
+const icon = role => ICONS[role] ? `<i class="ri" style="background-position:-${ICONS[role][0]}px -${ICONS[role][1]}px"></i>` : '';
+function popup(html) {
+  const el = document.createElement('div');
+  el.className = 'overlay';
+  el.innerHTML = html;
+  document.body.appendChild(el);
+  return el;
+}
+function showQR() {
+  const el = popup(`<h1>Room ${esc(room)}</h1><div class="qr"></div><p>Scan to join. Tap to close.</p>`);
+  new QRCode(el.querySelector('.qr'), { text:location.origin + location.pathname + '?room=' + room, width:240, height:240 });
+  el.onclick = () => el.remove();
+}
+function cheatSheet() {
+  const el = popup('<div class="bar"><button>−</button><button>+</button><button>Close</button></div><div class="scroll"><img src="roles.png" alt="Role cheat sheet. Upload roles.png next to index.html."></div>');
+  el.classList.add('sheet');
+  const img = el.querySelector('.scroll img'), [out, into, shut] = el.querySelectorAll('button');
+  let zoom = 1, start, from;
+  const set = z => { zoom = Math.min(4, Math.max(1, z)); img.style.width = zoom * 100 + '%'; };
+  const spread = t => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+  out.onclick = () => set(zoom / 1.4); into.onclick = () => set(zoom * 1.4); shut.onclick = () => el.remove();
+  el.ontouchstart = e => { if (e.touches.length === 2) { start = spread(e.touches); from = zoom; } };
+  el.addEventListener('touchmove', e => { if (e.touches.length === 2) { e.preventDefault(); set(from * spread(e.touches) / start); } }, { passive:false });
+}
+function leave() {
+  if (!confirm(isHost ? 'You are the host. Leaving ends the room for everyone. Leave?' : 'Leave this room?')) return;
+  send('leave');
+  if (isHost) try { delete localStorage.ctgame; delete sessionStorage.cthost; } catch (e) {}
+  setTimeout(() => location.href = location.pathname, 300);
+}
+let dragging = false;
+function grab(e, target) {
+  const el = e.currentTarget, box = document.getElementById('table').getBoundingClientRect();
+  let x, y;
+  dragging = true;
+  el.classList.remove('glide');
+  el.setPointerCapture(e.pointerId);
+  el.onpointermove = m => {
+    x = (m.clientX - box.left) / box.width; y = (m.clientY - box.top) / box.height;
+    el.style.left = x * 100 + '%'; el.style.top = y * 100 + '%';
+  };
+  el.onpointerup = el.onpointercancel = () => {
+    dragging = false; last = '';
+    if (x === undefined) return render();
+    pos[target] = [el.style.left, el.style.top];
+    send('seat', { target, angle:Math.atan2((y - .5) * tall(), x - .5) });
+  };
+}
+let menu = false;
+function gear() { menu = !menu; settings(); }
+function settings() {
+  const host = S?.me && S.host, shape = S?.shape || 'round';
+  document.getElementById('panel').innerHTML = menu ? '<section>' + btn('Dark mode: ' + (dark ? 'on' : 'off'), 'theme();settings()') +
+    (host ? btn('Table: ' + (shape === 'rect' ? 'rectangular' : 'round'), `send('shape',{shape:'${shape === 'rect' ? 'round' : 'rect'}'})`) + btn('Evil team knows each other: ' + (S.evilAlways ? 'any player count' : '7+ players'), "send('evil')", '', S.phase !== 'lobby') : '<p>The host chooses the table shape and rules.</p>') + (room ? btn('Leave room', 'leave()') : '') + '</section>' : '';
+}
+function reveal() { show = !show; render(); }
+function join() { send('join', { name:document.getElementById('nm').value }); }
+
+function useless(s) {
+  const r = s.me.role;
+  if (!s.me.alive && !(r === 'Ravenkeeper' && s.phase === 'night')) return 'always';
+  if (!['Fortune Teller', 'Poisoner', 'Monk', 'Ravenkeeper', 'Butler', 'Imp'].includes(r)) return 'always';
+  if (s.phase === 'night' && s.day === 1 && (r === 'Monk' || r === 'Imp')) return 'tonight';
+}
+function render() {
+  if (dragging) return;
+  const s = S, me = s.me;
+  if (s.joined) announceNew(s.events);
+  if (s.phase + s.day !== stage) { stage = s.phase + s.day; picks = []; show = false; }
+  document.body.classList.toggle('night', s.phase === 'night');
+  if (s.me) document.title = s.me.name + ' · Clocktower';
+  if (!s.joined) {
+    if (document.getElementById('nm')) return;
+    app.innerHTML = s.phase === 'lobby'
+      ? `<h1>Clocktower Table</h1><input id="nm" maxlength="16" placeholder="Your name">${btn('Join', 'join()')}${btn('QR', 'showQR()')}`
+      : 'A game is already running. Wait for the next one.';
+    return;
+  }
+  const name = i => esc(s.players.find(p => p.id === i)?.name);
+  if (s.phase === 'lobby') {
+    app.innerHTML = `<h1>Lobby: ${s.players.length} players</h1><p>Drag your name to where you’re sitting. ${s.host ? 'You can move anyone.' : 'The host starts the game.'}</p>` + btn('QR', 'showQR()') + table() +
+      (s.host ? s.players.filter(p => p.id !== me.id).map(p => btn('Remove ' + esc(p.name), `send('kick',{target:'${p.id}'})`)).join('') + `<p>${btn('Start game (5–15 players)', "send('start')", '', s.players.length < 5)}</p>` : '');
+    glide(); settings();
+    return;
+  }
+  let h = `<h1>${s.phase === 'over' ? 'Game over' : (s.phase === 'night' ? 'Night ' : 'Day ') + s.day}</h1>`;
+  if (s.phase === 'over') h += `<h2>${esc(s.winner)}</h2>` + s.players.map(p => `<div>${icon(p.role)} ${esc(p.name)}: ${p.role}</div>`).join('') + (s.host ? btn('New game, same players', "send('reset')") : '');
+  h += `<section>${btn(show ? 'Hide my role' : 'Show my role and notes', 'reveal()')}` +
+    (show ? `<h2>${icon(me.role)} ${me.role} (${me.team})</h2><p>${me.text}</p>${me.log.map(l => `<p>${esc(l)}</p>`).join('')}${useless(s) ? '<p><b>Pick is meaningless for you' + (useless(s) === 'tonight' ? ' tonight' : '') + '.</b></p>' : ''}` : '') +
+    `</section>${me.alive ? '' : `<p>You are dead. ${me.ghost ? 'You have one vote left.' : 'Your vote is spent.'}</p>`}`;
+
+  h += table();
+  if (s.phase === 'night') {
+    h += s.acted ? `<section>Done. Waiting for ${s.waiting} more.</section>` :
+      `<section><p>Everyone picks, so nobody can tell who has a power. Tap a name on the table, then confirm. Fortune Tellers pick 2. If your role picks nobody, tap anyone.</p>` +
+      `<p>${btn('Confirm', `send('act',{picks:picks})`, '', picks.length !== need())}</p></section>`;
+    // one-pick roles use the first tap
+    if (s.host) h += btn('Host: skip missing players', "confirm('End the night now?')&&send('force')");
+  }
+  if (s.phase === 'day') {
+    if (s.block) h += `<p>${s.block.id ? `On the block: ${name(s.block.id)} (${s.block.count} votes)` : `Tied at ${s.block.count}: nobody is on the block.`}</p>`;
+    if (s.nom) {
+      h += `<section><h2>Execute ${name(s.nom.to)}?</h2><p>Nominated by ${name(s.nom.from)}. Voting goes clockwise.</p>` +
+        (s.turn === me.id ? '<p><b>Your vote:</b></p>' + btn('Kill', "send('vote',{yes:true})") + btn('Not kill', "send('vote',{yes:false})") : `<p>Waiting for ${name(s.turn)}.</p>`) +
+        (s.host ? `<p>${btn('Host: skip this voter', "send('skip')")}</p>` : '') + '</section>';
+    } else if (me.alive) {
+      h += `<section><p>Talk it over. Tap a name on the table, then choose.</p>` +
+        `<p>${btn('Nominate', `send('nominate',{target:picks[0]})`, '', !picks[0])}${btn('Slay (public claim)', `send('slay',{target:picks[0]})`, '', !picks[0] || me.used)}</p>` +
+        btn((s.block && s.block.id ? 'Execute ' + name(s.block.id) : 'I’m ready for night') + (s.slept ? ' ✓' : ''), "send('sleep')") +
+        (s.host ? btn('Host: end day', "confirm('End the day now?')&&send('force')") : '') + '</section>';
+    }
+  }
+  h += `<section><h2>Town record</h2>${s.news.slice().reverse().map(n => `<div>${esc(n)}</div>`).join('')}</section>`;
+  app.innerHTML = h;
+  glide(); settings();
+}
+let saved;
+try { saved = JSON.parse(localStorage.ctgame); } catch (e) {}
+let mine;
+try { mine = sessionStorage.cthost; } catch (e) {}
+if (!as && saved && saved.room === room && mine === room) { G = saved.G; ids = saved.ids; startRoom(room, true, true); }
+else if (room) startRoom(room, false);
+else app.innerHTML = `<h1>Clocktower Table</h1>${btn('Create a room', 'create()')}<p>or join one</p><input id="code" maxlength="2" inputmode="numeric" placeholder="Room code">${btn('Join room', 'enter()')}`;
+</script>
